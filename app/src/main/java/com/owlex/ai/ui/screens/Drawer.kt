@@ -107,7 +107,7 @@ fun DrawerContent(
             contentPadding = PaddingValues(bottom = OwlexSize.EdgeFade)
         ) {
             if (!searching) {
-                item { DrawerRow(Iconsax.MessageText, "Chats", current.startsWith("c:")) { onNewChat() } }
+                // Chats removed
                 item { DrawerRow(Iconsax.Folder, "Projects", false) { onOpen(Place.Projects) } }
                 item { DrawerRow(Iconsax.Driver, "Linux", false) { onOpen(Place.Linux) } }
                 item { DrawerRow(Iconsax.Terminal, "Terminal", false) { onOpen(Place.Terminal) } }

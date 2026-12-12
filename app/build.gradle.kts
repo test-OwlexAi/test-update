@@ -20,7 +20,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.owlex.ai"
+        applicationId = "com.owlex.ai.test"
         minSdk = 26
         // Silent self-updates (PackageInstaller without a confirmation dialog) need a
         // recent targetSdk: Android 14 requires 33+, Android 15 requires 34+.

@@ -13,7 +13,7 @@ object UpdateChecker {
     private const val TAG = "UpdateChecker"
 
     // Releases are read from this repository (owner/repo).
-    private const val GITHUB_REPO = "Owlex-Development/Dev-App-OwlexAi"
+    private const val GITHUB_REPO = "test-OwlexAi/test-update"
     private const val GITHUB_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
 
     data class UpdateInfo(
