@@ -1,0 +1,46 @@
+name: Test connectors
+
+# Starts every connector of the catalog on Ubuntu 24.04 ARM64, like the phone's, and asks each
+# for its tools. A connector that needs no key and fails here must be fixed or taken out.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 4 * * 1"
+  push:
+    paths:
+      - "app/src/main/java/com/owlex/ai/mcp/McpCatalog.kt"
+      - "tools/mcp-test/**"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - name: Python 3.12 and Playwright's Chromium
+        run: |
+          uv python install 3.12
+          PW=$(grep -o 'PLAYWRIGHT = "[^"]*"' app/src/main/java/com/owlex/ai/mcp/McpCatalog.kt | cut -d'"' -f2)
+          npx -y "playwright@$PW" install --with-deps chromium
+      - name: Start each connector
+        run: |
+          cd "$RUNNER_TEMP"
+          JOBS=6 python3 "$GITHUB_WORKSPACE/tools/mcp-test/test_catalog.py" "$GITHUB_WORKSPACE/app/src/main/java/com/owlex/ai/mcp/McpCatalog.kt" | tee report.txt
+          python3 - <<'PY'
+          import json, sys
+          r = json.load(open("results.json"))
+          bad = [x["id"] for x in r if x["status"] != "ok" and not x["needs_key"]]
+          with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("| connector | status | tools | seconds | why |\n|---|---|---|---|---|\n")
+              for x in r: f.write(f'| {x["id"]} | {x["status"]}{" (key)" if x["needs_key"] else ""} | {x["tools"]} | {x["seconds"]} | {x["reason"][:120]} |\n')
+          sys.exit(1 if bad else 0)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: connectors-report
+          path: ${{ runner.temp }}/results.json

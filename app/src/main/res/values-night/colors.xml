@@ -1,0 +1,6 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window background before Compose draws, in the system's dark mode (warm dark grey). -->
+    <color name="background">#FF262624</color>
+    <color name="launcher_background">#FFC96442</color>
+</resources>

@@ -1,0 +1,136 @@
+name: Release
+
+# Every push to main builds a signed release APK and publishes it as a GitHub release.
+# The app's in-app updater reads the latest release, so this is how updates ship.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Resolve version
+        id: version
+        run: |
+          set -euo pipefail
+          # 1.0.<run number>: it only ever grows, so the in-app updater always sees it as newer.
+          patch="${{ github.run_number }}"
+          echo "version=1.0.${patch}" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$(( 10000 + patch ))" >> "$GITHUB_OUTPUT"
+
+      - name: Align version for build
+        run: |
+          set -euo pipefail
+          sed -i -E "s/(versionName\s*=\s*)\"[^\"]+\"/\1\"${{ steps.version.outputs.version }}\"/" app/build.gradle.kts
+          sed -i -E "s/(versionCode\s*=\s*)[0-9]+/\1${{ steps.version.outputs.versionCode }}/" app/build.gradle.kts
+          grep -E 'versionName|versionCode' app/build.gradle.kts
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install NDK and CMake for proot and the terminal helper
+        # Must match ndkVersion and the cmake version in app/build.gradle.kts.
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;30.0.16248370" "cmake;3.31.6" > /dev/null
+
+      - name: Build proot for the Linux environment
+        run: |
+          sudo apt-get install -y patchelf > /dev/null
+          tools/fetch_proot.sh
+
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            echo "Signing with the private key from repository secrets"
+            echo "$KEYSTORE_BASE64" | base64 -d > app/owlexai-release.keystore
+            cat > keystore.properties <<EOP
+          storeFile=owlexai-release.keystore
+          storePassword=${STORE_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASSWORD}
+          EOP
+          else
+            # No secrets: sign with the public key committed in the repo, so every release
+            # still shares one key and updates install over each other. Anyone can read this
+            # key; switching to a private one later means reinstalling the app once.
+            echo "::warning title=Public signing key::Release secrets are not set; signing with app/public-release.keystore"
+            cat > keystore.properties <<EOP
+          storeFile=public-release.keystore
+          storePassword=owlexai-public
+          keyAlias=owlexai
+          keyPassword=owlexai-public
+          EOP
+          fi
+
+      - name: Unit tests and release build
+        env:
+          # Lets the app upload its log to the logs repository. Optional: without it the
+          # app simply does not upload.
+          OWLEX_LOG_TOKEN: ${{ secrets.LOG_UPLOAD_TOKEN }}
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease 2>&1 | tee build.log
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          t = open('build.log', errors='replace').read() if __import__('os').path.exists('build.log') else ''
+          keys = ('e: ', 'error:', 'Error', 'What went wrong', 'Execution failed', 'C/C++:', 'NDK', 'CMake')
+          lines = [l for l in t.splitlines() if any(k in l for k in keys)]
+          print('::error title=Build errors::' + '%0A'.join(l[:300] for l in lines[:60]))
+          PY
+          # CMake writes its own logs next to the native build.
+          for f in $(find app/.cxx -name 'CMakeConfigureLog.yaml' -o -name 'configure_stderr.txt' -o -name 'CMakeError.log' 2>/dev/null); do
+            echo "::group::$f"; tail -n 80 "$f"; echo "::endgroup::"
+            echo "::error title=$(basename "$f")::$(grep -iE 'error|fail' "$f" | head -n 15 | sed ':a;N;$!ba;s/\n/%0A/g')"
+          done
+
+      - name: Stage APK with release name
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          # UpdateChecker.selectAsset() looks for owlexai-<version>.apk.
+          cp app/build/outputs/apk/release/app-release.apk "release/owlexai-${{ steps.version.outputs.version }}.apk"
+          ls -la release/
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: release/owlexai-${{ steps.version.outputs.version }}.apk
+
+      - name: Clean up signing material
+        if: always()
+        run: rm -f app/owlexai-release.keystore keystore.properties

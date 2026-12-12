@@ -1,0 +1,44 @@
+name: Chromium in proot
+
+# Checks that Playwright's Chromium starts inside proot with Ubuntu 24.04 ARM64, the way the
+# phone's Linux runs it (proot -0, link2symlink, /tmp as /dev/shm).
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/rebuild]
+    paths: [".github/workflows/chromium-proot.yml"]
+
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ubuntu 24.04 rootfs and proot
+        run: |
+          # Termux's proot, as in the app (Ubuntu's has no link2symlink nor kill-on-exit).
+          sudo apt-get update -q && sudo apt-get install -y -q libtalloc-dev
+          git clone -q --depth 1 https://github.com/termux/proot "$RUNNER_TEMP/proot-src"
+          make -s -C "$RUNNER_TEMP/proot-src/src" HAS_LOADER_32BIT= proot >/dev/null
+          sudo cp "$RUNNER_TEMP/proot-src/src/proot" /usr/local/bin/proot
+          B=https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release
+          F=$(curl -fsSL $B/ | grep -o 'ubuntu-base-24.04[.0-9]*-base-arm64.tar.gz' | sort -uV | tail -1)
+          echo "rootfs: $F"
+          mkdir -p "$RUNNER_TEMP/rootfs" && cd "$RUNNER_TEMP/rootfs"
+          curl -fsSL "$B/$F" | tar -xz --exclude='dev/*'
+          echo "nameserver 1.1.1.1" > etc/resolv.conf
+      - name: Chromium inside proot
+        run: |
+          R="$RUNNER_TEMP/rootfs"
+          PW=$(grep -o 'PLAYWRIGHT = "[^"]*"' app/src/main/java/com/owlex/ai/mcp/McpCatalog.kt | cut -d'"' -f2)
+          run() {
+            proot --kill-on-exit --link2symlink --sysvipc -0 -r "$R" -b /dev -b /proc -b /sys -b "$R/tmp:/dev/shm" -w /root \
+              /usr/bin/env -i HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LANG=C.UTF-8 bash -c "$1"
+          }
+          run "apt-get update -q >/dev/null && apt-get install -y -q curl ca-certificates xz-utils >/dev/null"
+          run "curl -fsSL https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-arm64.tar.xz | tar -xJ -C /usr/local --strip-components=1 && node -v"
+          run "npx -y playwright@$PW install --with-deps chromium 2>&1 | tail -5"
+          run 'ls /root/.cache/ms-playwright/; D=$(dirname $(ls -d /root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome)); ls -la $D | head -40'
+          set +e
+          run 'C=$(ls -d /root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome); timeout 120 $C --headless --no-sandbox --disable-gpu --dump-dom "data:text/html,<p>hello</p>" 2>&1 | tail -15; echo "dump-dom exit ${PIPESTATUS[0]}"'
+          run "cd /root && npm i --silent playwright@$PW >/dev/null 2>&1; node -e \"const {chromium}=require('playwright');(async()=>{const b=await chromium.launch({args:['--no-sandbox']});const p=await b.newPage();await p.goto('data:text/html,<h1>works</h1>');console.log('page says', await p.textContent('h1'));await b.close()})().catch(e=>{console.error(String(e).slice(0,3000));process.exit(1)})\"; echo \"launch exit \$?\""

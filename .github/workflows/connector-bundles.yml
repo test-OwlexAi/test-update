@@ -1,0 +1,54 @@
+name: Connector bundles
+
+# Builds every local connector of the catalog as one ready file for Ubuntu 24.04 ARM64 (the
+# phone's Linux), tests each, and publishes them in the pre-release connectors-<FROZEN_AT day>.
+# The app downloads the bundle and runs it at once, instead of npm or uv installing it there.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, claude/rebuild]
+    paths:
+      - "app/src/main/java/com/owlex/ai/mcp/McpCatalog.kt"
+      - "tools/mcp-test/bundle.py"
+      - ".github/workflows/connector-bundles.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: connector-bundles
+  cancel-in-progress: false
+
+jobs:
+  bundles:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - name: Python 3.12 as python3, and Playwright's Chromium
+        run: |
+          uv python install 3.12
+          mkdir -p "$RUNNER_TEMP/bin" && ln -sf "$(uv python find 3.12)" "$RUNNER_TEMP/bin/python3"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          PW=$(grep -o 'PLAYWRIGHT = "[^"]*"' app/src/main/java/com/owlex/ai/mcp/McpCatalog.kt | cut -d'"' -f2)
+          npx -y "playwright@$PW" install --with-deps chromium
+      - name: Build
+        run: python3 tools/mcp-test/bundle.py app/src/main/java/com/owlex/ai/mcp/McpCatalog.kt "$RUNNER_TEMP/out"
+      - name: Test
+        run: |
+          sudo mkdir -p /opt/owly && sudo chown "$USER" /opt/owly
+          python3 --version
+          python3 tools/mcp-test/test_bundles.py "$RUNNER_TEMP/out"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DAY=$(grep -o 'FROZEN_AT = "[^"]*"' app/src/main/java/com/owlex/ai/mcp/McpCatalog.kt | cut -d'"' -f2 | cut -c1-10)
+          TAG="connectors-$DAY"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --title "Connector bundles $DAY" \
+            --notes "Ready-to-run connectors for OwlexAi's Ubuntu (ARM64). Built by the Connector bundles workflow." --target "$GITHUB_SHA"
+          gh release upload "$TAG" "$RUNNER_TEMP"/out/*.tar.gz "$RUNNER_TEMP/out/manifest.json" --clobber
