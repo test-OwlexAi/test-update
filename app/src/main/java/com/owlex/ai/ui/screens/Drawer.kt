@@ -135,7 +135,7 @@ fun DrawerContent(
                 }
                 item { Spacer(Modifier.height(OwlexSpace.lg)) }
             }
-            if (recents.isNotEmpty()) item { SectionLabel("Recents", Modifier.padding(start = OwlexSpace.sm)) }
+            // Recents section removed
             items(recents, key = { it.key }) { r ->
                 val selected = r.key == current
                 Row(
